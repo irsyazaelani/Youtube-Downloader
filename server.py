@@ -2,14 +2,14 @@
 """
 ZaeCore YouTube Engine (Python / Flask) — Local & Cloud Ready
 Multi-strategy resolver:
-  1. yt-dlp (Android/iOS/Web clients — full resolution list + local merged 1080p/4K download)
-  2. Piped / Invidious public API fallback (resilient on cloud/datacenter IPs)
+  1. yt-dlp (with optional YOUTUBE_COOKIES / YOUTUBE_COOKIES_B64 env var for Vercel/Cloud)
+  2. Piped public API fallback
 """
 
 import os
 import re
-import time
 import uuid
+import base64
 import shutil
 import tempfile
 import threading
@@ -53,6 +53,22 @@ PIPED_INSTANCES = [
 
 JOBS = {}
 JOBS_LOCK = threading.Lock()
+
+
+def get_cookie_file():
+    """Write cookies from Vercel Environment Variable to /tmp/yt_cookies.txt."""
+    raw = os.environ.get("YOUTUBE_COOKIES") or ""
+    b64 = os.environ.get("YOUTUBE_COOKIES_B64") or ""
+    if not raw and b64:
+        try:
+            raw = base64.b64decode(b64).decode("utf-8")
+        except Exception:
+            return None
+    if not raw.strip():
+        return None
+    cookie_path = Path(tempfile.gettempdir()) / "yt_cookies.txt"
+    cookie_path.write_text(raw, encoding="utf-8")
+    return str(cookie_path)
 
 
 def extract_video_id(url: str) -> str:
@@ -120,10 +136,14 @@ def fetch_via_ytdlp(url: str, video_id: str) -> dict:
         "noplaylist": True,
         "extractor_args": {
             "youtube": {
-                "player_client": ["android", "ios", "web"],
+                "player_client": ["web", "android", "tv_embedded"],
             }
         },
     }
+
+    cookie_file = get_cookie_file()
+    if cookie_file:
+        ydl_opts["cookiefile"] = cookie_file
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=False)
@@ -132,7 +152,7 @@ def fetch_via_ytdlp(url: str, video_id: str) -> dict:
     qualities = []
     seen_res = set()
 
-    # 1. Progressive MP4 (video + audio combined, direct download works everywhere)
+    # 1. Progressive MP4/WEBM (video + audio combined)
     progressive = [
         f for f in formats
         if f.get("url")
@@ -161,7 +181,7 @@ def fetch_via_ytdlp(url: str, video_id: str) -> dict:
             "needs_merge": False,
         })
 
-    # 2. High-Res Adaptive MP4 (1080p, 1440p, 2160p, 480p)
+    # 2. High-Res Adaptive MP4 (2160p, 1440p, 1080p, 720p, 480p)
     adaptive_video = [
         f for f in formats
         if f.get("url")
@@ -192,10 +212,9 @@ def fetch_via_ytdlp(url: str, video_id: str) -> dict:
             "needs_merge": can_local_merge,
         })
 
-    # Sort all video qualities by resolution descending
     qualities.sort(key=lambda q: q.get("height", 0), reverse=True)
 
-    # 3. Audio-only streams (M4A / WEBM / MP3)
+    # 3. Audio-only streams (M4A / WEBM)
     audio_streams = [
         f for f in formats
         if f.get("url")
@@ -389,8 +408,12 @@ def run_local_download(job_id: str, params: dict):
             "no_warnings": True,
             "progress_hooks": [hook],
             "merge_output_format": "mp4" if params.get("type") == "video" else None,
-            "extractor_args": {"youtube": {"player_client": ["android", "ios", "web"]}},
+            "extractor_args": {"youtube": {"player_client": ["web", "android", "tv_embedded"]}},
         }
+        cookie_file = get_cookie_file()
+        if cookie_file:
+            ydl_opts["cookiefile"] = cookie_file
+
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(params.get("source_url"), download=True)
             final_path = Path(ydl.prepare_filename(info))
@@ -428,6 +451,7 @@ def api_health():
         "cloud": IS_CLOUD,
         "ytdlp": HAS_YTDLP,
         "ffmpeg": HAS_FFMPEG,
+        "has_cookies": bool(os.environ.get("YOUTUBE_COOKIES") or os.environ.get("YOUTUBE_COOKIES_B64")),
     })
 
 
