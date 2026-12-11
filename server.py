@@ -130,11 +130,11 @@ def fetch_via_ytdlp(url: str, video_id: str) -> dict:
         raise RuntimeError("yt-dlp not installed")
 
    ydl_opts = {
-    "quiet": True,
-    "no_warnings": True,
-    "skip_download": True,
-    "noplaylist": True,
-   }
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "noplaylist": True,
+    }
 
     cookie_file = get_cookie_file()
     if cookie_file:
